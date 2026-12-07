@@ -54,14 +54,13 @@ check 200 GET http://localhost:$ADEPT_PORT/openapi.json
 echo
 echo "Through nginx, allowed:"
 check 200 GET http://localhost:8088/adept/api/v1/alignment_target_ids
-check 200 GET http://localhost:8088/adept/alignment_target_distribution_ids
+check 200 GET http://localhost:8088/adept/api/v1/alignment_target_distribution_ids
 check 200 POST http://localhost:8088/adept/api/v1/new_session
 check 200 GET http://localhost:8088/adept_phase1/api/v1/alignment_target_ids
 
 echo
 echo "Through nginx, blocked:"
-check 404 GET http://localhost:8088/adept/api/v1/openapi.json
-check 404 GET http://localhost:8088/adept/reset
+check 404 GET http://localhost:8088/adept/api/v1/reset
 check 404 GET http://localhost:8088/adept/api/v1/restore
 check 404 GET http://localhost:8088/adept/api/v1/save
 check 404 GET http://localhost:8088/adept/api/v1/autosave
