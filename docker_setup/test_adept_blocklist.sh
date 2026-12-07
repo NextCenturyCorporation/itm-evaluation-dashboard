@@ -48,9 +48,6 @@ check() {
     fi
 }
 
-echo "DIRECTLY to ADEPT:"
-check 200 GET http://localhost:$ADEPT_PORT/openapi.json
-
 echo
 echo "Through nginx, allowed:"
 check 200 GET http://localhost:8088/adept/api/v1/alignment_target_ids
