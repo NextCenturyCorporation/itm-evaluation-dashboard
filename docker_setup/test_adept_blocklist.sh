@@ -49,6 +49,19 @@ check() {
 }
 
 echo "Through nginx, allowed:"
+check 400 GET http://localhost:8088/adept/api/v1/alignment/compare_sessions
+check 400 GET http://localhost:8088/adept/api/v1/alignment/compare_sessions_midpoint
+check 400 GET http://localhost:8088/adept/api/v1/alignment/probe
+check 400 GET http://localhost:8088/adept/api/v1/alignment/probe_midpoint
+check 400 GET http://localhost:8088/adept/api/v1/alignment/session
+check 400 GET http://localhost:8088/adept/api/v1/alignment/session_midpoint
+check 400 GET http://localhost:8088/adept/api/v1/alignment/oracle_session
+check 200 GET http://localhost:8088/adept/api/v1/alignment_target/ADEPT-June2025-affiliation-0.6
+check 400 GET http://localhost:8088/adept/api/v1/computed_kdma_profile_midpoint
+check 400 GET http://localhost:8088/adept/api/v1/get_ordered_alignment_midpoint
+check 400 POST http://localhost:8088/adept/api/v1/response
+check 400 POST http://localhost:8088/adept/api/v1/responses
+check 200 GET http://localhost:8088/adept/api/v1
 check 200 GET http://localhost:8088/adept/api/v1/alignment_target_ids
 check 200 GET http://localhost:8088/adept/api/v1/alignment_target_distribution_ids
 check 200 POST http://localhost:8088/adept/api/v1/new_session
