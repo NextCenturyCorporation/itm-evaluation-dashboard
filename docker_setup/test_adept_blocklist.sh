@@ -48,7 +48,6 @@ check() {
     fi
 }
 
-echo
 echo "Through nginx, allowed:"
 check 200 GET http://localhost:8088/adept/api/v1/alignment_target_ids
 check 200 GET http://localhost:8088/adept/api/v1/alignment_target_distribution_ids
@@ -63,13 +62,7 @@ check 404 GET http://localhost:8088/adept/api/v1/save
 check 404 GET http://localhost:8088/adept/api/v1/autosave
 check 404 GET http://localhost:8088/adept_phase1/api/v1/reset
 
-if [ "$1" = "--keep" ]; then
-    echo
-    echo "nginx left running on http://localhost:8088 for text scenario test"
-    echo "Stop it afterwards with: docker stop adept-test"
-else
-    docker stop adept-test > /dev/null
-fi
+docker stop adept-test > /dev/null
 rm adept-blocklist-test.conf
 
 if [ "$failed" = 1 ]; then
