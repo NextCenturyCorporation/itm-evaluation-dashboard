@@ -98,11 +98,14 @@ export function ParticipantProgressTable({ canViewProlific = false, isAdmin = fa
 
     const getCompletionOptions = () => {
         const textThreshold = selectedPhase === 'Phase 2' || selectedPhase === 'UK Phase 1' ? 4 : 5;
-        const baseOptions = [`All Text (${textThreshold})`, 'Missing Text', 'Complete Delegation', 'No Delegation', 'All Sim (4)', 'Any Sim', 'No Sim'];
+        const baseOptions = [`All Text (${textThreshold})`, 'Missing Text', 'Complete Delegation', 'No Delegation', 'Any Sim', 'No Sim'];
 
         if (selectedPhase === 'Phase 1') {
             // phase 1 option
             baseOptions.splice(-1, 0, 'Adept + OW Sim');
+            baseOptions.splice(-1, 0, 'All Sim (4)');
+        } else {
+            baseOptions.splice(-1, 0, 'All Sim (2)');
         }
 
         return baseOptions;
