@@ -108,11 +108,17 @@ function progressSummaryStages({ evaluationOnly = false } = {}) {
     { $match: { Type: { $exists: true, $nin: [null, '', false, 0] }, ParticipantID: { $exists: true, $ne: null } } },
     { $addFields: { pid: { $toString: '$ParticipantID' } } },
     { $lookup: {
-      from: 'humanSimulator', let: { pid: '$pid' }, as: 'sims', pipeline: [
+      from: 'humanSimulator', let: { pid: '$pid' }, as: 'simSummary', pipeline: [
         { $match: { $expr: { $eq: ['$pid', '$$pid'] } } },
-        { $sort: { timestamp: 1, _id: 1 } }, { $limit: evaluationOnly ? 1 : 4 },
-        { $project: { _id: 0, timestamp: 1, scenario_id: 1, evalNumber: 1, evalName: 1 } }
+        { $sort: { timestamp: 1, _id: 1 } },
+        // Count every matching simulator document; keep only the first few for display.
+        { $group: { _id: null, count: { $sum: 1 }, sims: { $push: { timestamp: '$timestamp', scenario_id: '$scenario_id', evalNumber: '$evalNumber', evalName: '$evalName' } } } },
+        { $project: { _id: 0, count: 1, sims: { $slice: ['$sims', evaluationOnly ? 1 : 4] } } }
       ]
+    } },
+    { $addFields: {
+      sims: { $ifNull: [{ $arrayElemAt: ['$simSummary.sims', 0] }, []] },
+      simCount: { $ifNull: [{ $arrayElemAt: ['$simSummary.count', 0] }, 0] }
     } },
     { $lookup: {
       from: 'userScenarioResults', let: { pid: '$pid' }, as: 'text', pipeline: [
