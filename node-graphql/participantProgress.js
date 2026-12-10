@@ -165,6 +165,7 @@ function filteredMatch(filter) {
       case 'Complete Delegation': conditions.push({ $gte: ['$delegationCount', delThreshold] }); break;
       case 'No Delegation': conditions.push({ $eq: ['$delegationCount', 0] }); break;
       case 'All Sim (4)': conditions.push({ $gte: ['$simCount', 4] }); break;
+      case 'All Sim (2)': conditions.push({ $gte: ['$simCount', 2] }); break;
       case 'Any Sim': conditions.push({ $gte: ['$simCount', 1] }); break;
       case 'No Sim': conditions.push({ $eq: ['$simCount', 0] }); break;
       case 'Adept + OW Sim':
