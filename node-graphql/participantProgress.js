@@ -137,7 +137,7 @@ function progressSummaryStages({ evaluationOnly = false } = {}) {
       pid: 1, participantType: '$Type', createdAt: '$timeCreated', prolificId: 1, contactId: 1,
       evalNumber: number(firstTruthy(['$sim.evalNumber', '$survey.completed.evalNumber', '$text.evalNumber', '$evalNum'], { $cond: [{ $gt: [number('$pid'), 202506100] }, 8, 1] }), 1),
       evalName: { $ifNull: ['$sim.evalName', { $ifNull: ['$survey.completed.evalName', '$text.evalName'] }] },
-      simTimestamp: '$sim.timestamp', simCount: { $ifNull: ['$simEntryCount', 0] }, simScenarios: '$sims.scenario_id',
+      simTimestamp: '$sim.timestamp', simCount: 1, simScenarios: '$sims.scenario_id',
       delegationStart: '$selectedSurvey.start', delegationEnd: '$survey.completed.end',
       delegationScenarios: { $ifNull: ['$selectedSurvey.scenarios', []] },
       textStart: '$text.start', textEnd: '$text.end', textCount: { $ifNull: ['$text.count', 0] }
