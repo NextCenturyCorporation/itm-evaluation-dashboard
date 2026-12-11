@@ -62,12 +62,14 @@ test('pages cover the full result exactly once and return global metadata', asyn
 });
 
 test('evaluation, type, search, completion and sorting apply to all rows before paging', async () => {
-    await db.collection('participantLog').insertMany(Array.from({ length: 70 }, (_, i) => log(202600000 + i, { evalNum: i < 60 ? 16 : 17, Type: i < 60 ? 'Mil' : 'Online', simEntryCount: i })));
+    await db.collection('participantLog').insertMany(Array.from({ length: 70 }, (_, i) => log(202600000 + i, { evalNum: i < 60 ? 16 : 17, Type: i < 60 ? 'Mil' : 'Online' })));
+    // Sim count comes from humanSimulator documents, not participantLog
+    await db.collection('humanSimulator').insertMany(Array.from({ length: 70 }, (_, i) => Array.from({ length: i }, (_, j) => ({ pid: String(202600000 + i), evalNumber: i < 60 ? 16 : 17, scenario_id: `sim-${j}`, timestamp: j }))).flat());
     await db.collection('userScenarioResults').insertMany(Array.from({ length: 4 }, (_, i) => ({ participantID: '202600069', scenario_id: `June2026-AF${i}-assess`, evalNumber: 17 })));
     const result = await page({ evalNumbers: [17], participantTypes: ['Online'], completionFilters: ['All Text (4)'] }, 0, 1);
     expect(result.rows.map(row => row.pid)).toEqual(['202600069']);
     expect(result.totalCount).toBe(1);
-    expect((await page({ sortField: 'simCount', descending: true }, 0, 1)).rows[0].pid).toBe('202600069');
+    expect((await page({ sortField: 'simCount', descending: true }, 0, 1)).rows[0]).toMatchObject({ pid: '202600069', simCount: 69 });
     expect((await page({ searchPid: '0069' })).totalCount).toBe(1);
     expect((await page({ searchPid: '.*' })).totalCount).toBe(0);
     expect((await page({ completionFilters: ['Missing Text'] })).totalCount).toBe(69);

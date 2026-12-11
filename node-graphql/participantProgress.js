@@ -108,11 +108,17 @@ function progressSummaryStages({ evaluationOnly = false } = {}) {
     { $match: { Type: { $exists: true, $nin: [null, '', false, 0] }, ParticipantID: { $exists: true, $ne: null } } },
     { $addFields: { pid: { $toString: '$ParticipantID' } } },
     { $lookup: {
-      from: 'humanSimulator', let: { pid: '$pid' }, as: 'sims', pipeline: [
+      from: 'humanSimulator', let: { pid: '$pid' }, as: 'simSummary', pipeline: [
         { $match: { $expr: { $eq: ['$pid', '$$pid'] } } },
-        { $sort: { timestamp: 1, _id: 1 } }, { $limit: evaluationOnly ? 1 : 4 },
-        { $project: { _id: 0, timestamp: 1, scenario_id: 1, evalNumber: 1, evalName: 1 } }
+        { $sort: { timestamp: 1, _id: 1 } },
+        // Count every matching simulator document; keep only the first few for display.
+        { $group: { _id: null, count: { $sum: 1 }, sims: { $push: { timestamp: '$timestamp', scenario_id: '$scenario_id', evalNumber: '$evalNumber', evalName: '$evalName' } } } },
+        { $project: { _id: 0, count: 1, sims: { $slice: ['$sims', evaluationOnly ? 1 : 4] } } }
       ]
+    } },
+    { $addFields: {
+      sims: { $ifNull: [{ $arrayElemAt: ['$simSummary.sims', 0] }, []] },
+      simCount: { $ifNull: [{ $arrayElemAt: ['$simSummary.count', 0] }, 0] }
     } },
     { $lookup: {
       from: 'userScenarioResults', let: { pid: '$pid' }, as: 'text', pipeline: [
@@ -137,7 +143,7 @@ function progressSummaryStages({ evaluationOnly = false } = {}) {
       pid: 1, participantType: '$Type', createdAt: '$timeCreated', prolificId: 1, contactId: 1,
       evalNumber: number(firstTruthy(['$sim.evalNumber', '$survey.completed.evalNumber', '$text.evalNumber', '$evalNum'], { $cond: [{ $gt: [number('$pid'), 202506100] }, 8, 1] }), 1),
       evalName: { $ifNull: ['$sim.evalName', { $ifNull: ['$survey.completed.evalName', '$text.evalName'] }] },
-      simTimestamp: '$sim.timestamp', simCount: { $ifNull: ['$simEntryCount', 0] }, simScenarios: '$sims.scenario_id',
+      simTimestamp: '$sim.timestamp', simCount: 1, simScenarios: '$sims.scenario_id',
       delegationStart: '$selectedSurvey.start', delegationEnd: '$survey.completed.end',
       delegationScenarios: { $ifNull: ['$selectedSurvey.scenarios', []] },
       textStart: '$text.start', textEnd: '$text.end', textCount: { $ifNull: ['$text.count', 0] }
@@ -165,6 +171,7 @@ function filteredMatch(filter) {
       case 'Complete Delegation': conditions.push({ $gte: ['$delegationCount', delThreshold] }); break;
       case 'No Delegation': conditions.push({ $eq: ['$delegationCount', 0] }); break;
       case 'All Sim (4)': conditions.push({ $gte: ['$simCount', 4] }); break;
+      case 'All Sim (2)': conditions.push({ $gte: ['$simCount', 2] }); break;
       case 'Any Sim': conditions.push({ $gte: ['$simCount', 1] }); break;
       case 'No Sim': conditions.push({ $eq: ['$simCount', 0] }); break;
       case 'Adept + OW Sim':
