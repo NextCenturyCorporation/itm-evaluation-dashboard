@@ -173,6 +173,7 @@ beforeAll(async () => {
             }
             let lastAuthenticatedUser = null;
             return {
+                getLastAuthenticatedUser: () => lastAuthenticatedUser,
                 AccountsModule: {
                     forRoot: jest.fn(() => ({
                         typeDefs: `
@@ -360,6 +361,16 @@ beforeAll(async () => {
             typeDefs: mergedTypeDefs,
             resolvers: mergedResolvers,
             context: ({ req }) => {
+                const { getLastAuthenticatedUser } = require('@accounts/graphql-api')
+                const { verifyParticipantToken } = require('../../node-graphql/participantAuth.js')
+
+                let currentUser = null
+                const auth = req.headers.authorization || '';
+                if (auth.startsWith('Bearer')) {
+                    currentUser = getLastAuthenticatedUser()
+                }
+
+                const participant = verifyParticipantToken(req.tok)
                 return { db: mongoose.connection.db, req: req };
             }
         });
