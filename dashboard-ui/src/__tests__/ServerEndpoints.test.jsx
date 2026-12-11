@@ -78,12 +78,12 @@ describe('TA1 Server Tests', () => {
 
         const response = await axios.get(
           `${ADEPT_URL}/api/v1/computed_kdma_profile`,
-          { params: { session_id: sessionId } }
+          { params: { session_id: sessionId }, timeout: 90000 }
         );
 
         expect(response.status).toBe(200);
         expect(response.data).toBeTruthy();
-      });
+      }, 120000);
   });
 
   describe('Ordered Alignment', () => {
