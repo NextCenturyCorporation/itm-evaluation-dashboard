@@ -366,12 +366,12 @@ beforeAll(async () => {
 
                 let currentUser = null
                 const auth = req.headers.authorization || '';
-                if (auth.startsWith('Bearer')) {
+                if (auth.startsWith('Bearer ')) {
                     currentUser = getLastAuthenticatedUser()
                 }
 
-                const participant = verifyParticipantToken(req.tok)
-                return { db: mongoose.connection.db, req: req };
+                const participant = verifyParticipantToken(req.headers['x-participant-token'])
+                return { db: mongoose.connection.db, req: req, currentUser, participant };
             }
         });
 

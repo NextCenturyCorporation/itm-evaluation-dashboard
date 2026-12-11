@@ -1,3 +1,4 @@
+require('dotenv').config();
 module.exports = {
     launch: {
         headless: true, // Set to false to see the browser window
@@ -21,7 +22,7 @@ module.exports = {
 
     server: {
         command: 'npm run start:test',
-        port: process.env.REACT_APP_TEST_PORT,
+        port: Number(process.env.REACT_APP_TEST_PORT) || 3001,
 
         // Startup can be substantially slower on the dev server than locally.
         launchTimeout: 180000
