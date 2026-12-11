@@ -22,7 +22,7 @@ module.exports = {
 
     server: {
         command: 'npm run start:test',
-        port: Number(process.env.REACT_APP_TEST_PORT) || 3001,
+        port: Number(process.env.REACT_APP_UI_TEST_PORT) || 3001,
 
         // Startup can be substantially slower on the dev server than locally.
         launchTimeout: 180000

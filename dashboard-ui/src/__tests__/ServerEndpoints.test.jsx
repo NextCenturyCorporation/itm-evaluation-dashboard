@@ -83,8 +83,8 @@ describe('TA1 Server Tests', () => {
 
         expect(response.status).toBe(200);
         expect(response.data).toBeTruthy();
-      });
-  }, 120000);
+      }, 120000);
+  });
 
   describe('Ordered Alignment', () => {
       it('should fetch adept ordered alignment data successfully', async () => {
