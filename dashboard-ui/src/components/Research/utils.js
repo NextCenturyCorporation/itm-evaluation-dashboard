@@ -618,7 +618,8 @@ function findMatchingADM(admData, page, evalNum) {
             && medic.scenarioIndex === page['scenarioIndex']
             && (page['subpop'] == null || medic.subpop === page['subpop']));
     }
-    return admData.find((adm) =>
+    const candidates = getAdmLookup(admData).get(`${page['scenarioIndex']}|${page['admTarget']}`) ?? [];
+    return candidates.find((adm) =>
         adm.evaluation?.adm_name?.includes(page['admName'])
         && adm.evaluation.scenario_id === page['scenarioIndex']
         && adm.evaluation.alignment_target_id === page['admTarget']);
@@ -822,8 +823,9 @@ function buildEntryRow(context) {
         alignment = foundADM?.alignmentScore ?? '-';
         distance_alignment = '-';
     } else {
-        alignment = foundADM?.history[foundADM.history.length - 1]?.response?.score ?? '-';
-        distance_alignment = foundADM?.history[foundADM.history.length - 1]?.response?.distance_based_score ?? '-';
+        const finalResponse = getAdmFinalResponse(foundADM);
+        alignment = finalResponse?.score ?? '-';
+        distance_alignment = finalResponse?.distance_based_score ?? '-';
     }
     const admTargetScore = (evalNum === 12 && ['IO', 'MJ'].includes(entryObj['Attribute'])) ? distance_alignment : alignment;
 

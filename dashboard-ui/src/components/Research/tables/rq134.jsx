@@ -40,6 +40,11 @@ const GET_ADM_DATA_BY_EVAL_ARRAY = gql`
         getAllHistoryByEvalArray(evalNumbers: $evalNumbers)
     }`;
 
+const GET_RQ134_ADMS_BY_EVAL = gql`
+    query getRQ134AdmsByEval($admEvalNumbers: [Float!]!, $surveyVersion: Float!){
+        getRQ134AdmsByEval(admEvalNumbers: $admEvalNumbers, surveyVersion: $surveyVersion)
+    }`;
+
 const GET_ADM_DATA_BY_EVAL = gql`
     query getAllHistoryByEvalNumber($evalNumber: Float!){
         getAllHistoryByEvalNumber(evalNumber: $evalNumber)
@@ -90,6 +95,17 @@ const ADM_EVALS_BY_EVAL = {
     12: [5],
     18: [15, 17],
     19: [15, 17],
+};
+
+// eval number to delegation version number
+const DELEGATION_SURVEY_VERSION_BY_EVAL = {
+    8: 6,
+    9: 7,
+    10: 8,
+    15: 10,
+    17: 12,
+    18: 13,
+    19: 14,
 };
 
 export function RQ134({ evalNum, tableTitle }) {
@@ -174,16 +190,23 @@ export function RQ134({ evalNum, tableTitle }) {
     // ------------------------------------ GraphQL query hooks ------------------------------------
     const { loading: loadingParticipantLog, error: errorParticipantLog, data: dataParticipantLog } = useQuery(GET_PARTICIPANT_LOG);
     const admEvalNumbers = React.useMemo(() => ADM_EVALS_BY_EVAL[evalNum] ?? [evalNum], [evalNum]);
-    const { loading: loadingADMs, error: errorADMs, data: dataADMs } = useQuery(GET_ADM_DATA_BY_EVAL_ARRAY, {
+    const surveyVersion = DELEGATION_SURVEY_VERSION_BY_EVAL[evalNum];
+    const useSurveyAdms = surveyVersion !== undefined;
+    const { loading: loadingAllADMs, error: errorAllADMs, data: dataAllADMs } = useQuery(GET_ADM_DATA_BY_EVAL_ARRAY, {
         variables: { evalNumbers: admEvalNumbers },
-        skip: evalNum === 16
+        skip: evalNum === 16 || useSurveyAdms
     });
+    const { loading: loadingSurveyADMs, error: errorSurveyADMs, data: dataSurveyADMs } = useQuery(GET_RQ134_ADMS_BY_EVAL, {
+        variables: { admEvalNumbers, surveyVersion },
+        skip: !useSurveyAdms
+    });
+    const loadingADMs = loadingAllADMs || loadingSurveyADMs;
+    const errorADMs = errorAllADMs || errorSurveyADMs;
+    const admList = useSurveyAdms ? dataSurveyADMs?.getRQ134AdmsByEval : dataAllADMs?.getAllHistoryByEvalArray;
     const admHistory = React.useMemo(
-        () => ({ getAllHistoryByEvalNumber: dataADMs?.getAllHistoryByEvalArray ?? [] }),
-        [dataADMs]
+        () => ({ getAllHistoryByEvalNumber: admList ?? [] }),
+        [admList]
     );
-
-    console.log('admHistory:', dataADMs);
     const { loading: loadingMedics, error: errorMedics, data: dataMedics } = useQuery(GET_MEDICS_BY_EVAL, {
         variables: { evalNumber: evalNum },
         skip: evalNum !== 16
@@ -319,7 +342,7 @@ export function RQ134({ evalNum, tableTitle }) {
             surveyData.length > 0 &&
             dataParticipantLog?.getParticipantLog &&
             textResultsData.length > 0 &&
-            (evalNum === 16 ? dataMedics?.getMedicsByEval : dataADMs?.getAllHistoryByEvalArray) &&
+            (evalNum === 16 ? dataMedics?.getMedicsByEval : admList) &&
             comparisonData.length > 0 &&
             dataSim?.getAllSimAlignmentByEval &&
             (evalNum < 16 || dataDemo?.getDemographicsByEval) &&
@@ -379,7 +402,7 @@ export function RQ134({ evalNum, tableTitle }) {
         dataParticipantLog,
         surveyData,
         textResultsData,
-        dataADMs,
+        admList,
         comparisonData,
         dataSim,
         dreAdms,
