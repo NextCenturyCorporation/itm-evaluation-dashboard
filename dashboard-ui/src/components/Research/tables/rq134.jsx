@@ -40,7 +40,7 @@ const GET_ADM_DATA_BY_EVAL_ARRAY = gql`
         getAllHistoryByEvalArray(evalNumbers: $evalNumbers)
     }`;
 
-    const GET_ADM_DATA_BY_EVAL = gql`
+const GET_ADM_DATA_BY_EVAL = gql`
     query getAllHistoryByEvalNumber($evalNumber: Float!){
         getAllHistoryByEvalNumber(evalNumber: $evalNumber)
     }`;
@@ -182,6 +182,8 @@ export function RQ134({ evalNum, tableTitle }) {
         () => ({ getAllHistoryByEvalNumber: dataADMs?.getAllHistoryByEvalArray ?? [] }),
         [dataADMs]
     );
+
+    console.log('admHistory:', dataADMs);
     const { loading: loadingMedics, error: errorMedics, data: dataMedics } = useQuery(GET_MEDICS_BY_EVAL, {
         variables: { evalNumber: evalNum },
         skip: evalNum !== 16

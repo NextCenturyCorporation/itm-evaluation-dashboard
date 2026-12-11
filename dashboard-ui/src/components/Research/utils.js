@@ -569,6 +569,36 @@ function matchEval18(obj, entry) {
     }
 }
 
+// Phase 2 ADM docs bucketed by scenario|target so each row scans a handful of candidates instead of every doc.
+// Cached per admData array since getRQ134Data is called several times with the same data.
+const admLookupCache = new WeakMap();
+function getAdmLookup(admData) {
+    let lookup = admLookupCache.get(admData);
+    if (lookup) return lookup;
+    lookup = new Map();
+    for (const adm of admData) {
+        const ev = adm?.evaluation;
+        if (!ev) continue;
+        const key = `${ev.scenario_id}|${ev.alignment_target_id}`;
+        let bucket = lookup.get(key);
+        if (!bucket) {
+            bucket = [];
+            lookup.set(key, bucket);
+        }
+        bucket.push(adm);
+    }
+    admLookupCache.set(admData, lookup);
+    return lookup;
+}
+
+// slim docs from getRQ134AdmsByEval carry just finalResponse.
+function getAdmFinalResponse(adm) {
+    if (!adm) return undefined;
+    if (Array.isArray(adm.history)) return adm.history[adm.history.length - 1]?.response;
+    return adm.finalResponse;
+}
+
+
 function findMatchingADM(admData, page, evalNum) {
     if (evalNum < 8) {
         return admData.find((adm) =>

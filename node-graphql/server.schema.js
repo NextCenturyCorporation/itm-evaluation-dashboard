@@ -40,6 +40,7 @@ const typeDefs = gql`
     getAllHistory(id: ID): [JSON] @complexity(value: 150)
     getAllHistoryByEvalNumber(evalNumber: Float, showMainPage: Boolean): [JSON] @complexity(value: 75)
     getAllHistoryByEvalArray(evalNumbers: [Float!]!): [JSON] @complexity(value: 75)
+    getRQ134AdmsByEval(admEvalNumbers: [Float!]!, surveyVersion: Float!): [JSON] @complexity(value: 40)
     getRQ2HistoryByEvalNumber(evalNumber: Float): [JSON] @complexity(value: 75)
     getAllOWData(evalNumber: Float, scenarioIDs: [ID]): [JSON] @complexity(value: 75)
     getGroupAdmAlignmentByEval(evalNumber: Float): [JSON] @complexity(value: 80)
@@ -260,6 +261,22 @@ const ADM_HISTORY_PROJECTION = {
   "history.parameters.probe_id": 1
 };
 
+const RQ134_ADM_PROJECTION = {
+  evalNumber: 1,
+  "evaluation.adm_name": 1,
+  "evaluation.scenario_id": 1,
+  "evaluation.alignment_target_id": 1,
+  finalResponse: {
+    $let: {
+      vars: { last: { $arrayElemAt: ["$history", -1] } },
+      in: {
+        score: "$$last.response.score",
+        distance_based_score: "$$last.response.distance_based_score"
+      }
+    }
+  }
+};
+
 // Older runs have no probe_ids array; derive it from probes, or from the probe responses in history
 const backfillProbeIds = (doc) => {
   if (!Array.isArray(doc.probe_ids) || doc.probe_ids.length === 0) {
@@ -314,6 +331,66 @@ const resolvers = {
       const docs = await context.db.collection('admTargetRuns')
         .find({ evalNumber: { $in: evalNumbers }, synthetic: {$exists: false} }, { projection: ADM_HISTORY_PROJECTION }).toArray();
       return docs.map(backfillProbeIds);
+    },
+    // RQ134 (Phase 2): only the ADM runs that appear in the delegation survey for this eval, in a slim shape
+    getRQ134AdmsByEval: async (obj, args, context, inflow) => {
+      requireUser(context, STAFF_ROLES)
+      const { admEvalNumbers, surveyVersion } = args;
+      if (!admEvalNumbers || admEvalNumbers.length === 0) {
+        return [];
+      }
+
+      // ADM pages in the delegation survey carry admName / target / scenarioIndex
+      const configs = await context.db.collection('delegationConfig')
+        .find({ "survey.version": { $in: [surveyVersion, String(surveyVersion), surveyVersion.toFixed(1)] } }, { projection: { "survey.pages.admName": 1, "survey.pages.target": 1, "survey.pages.scenarioIndex": 1 } })
+        .toArray();
+
+      // scenario|target -> admNames used on that scenario/target
+      const admNamesByKey = new Map();
+      for (const config of configs) {
+        for (const page of config.survey?.pages ?? []) {
+          if (!page.admName || !page.target || !page.scenarioIndex) continue;
+          const key = `${page.scenarioIndex}|${page.target}`;
+          if (!admNamesByKey.has(key)) admNamesByKey.set(key, new Set());
+          admNamesByKey.get(key).add(page.admName);
+        }
+      }
+
+      const baseMatch = { evalNumber: { $in: admEvalNumbers }, synthetic: { $exists: false } };
+      // Sort keeps first-match behavior on the client deterministic (earlier eval first, then insertion order).
+      // Sorting after $project keeps the in-memory sort on the slim docs, not the full history arrays.
+      const sort = { evalNumber: 1, _id: 1 };
+
+      if (admNamesByKey.size === 0) {
+        console.warn(`getRQ134AdmsByEval: no ADM pages found in delegationConfig v${surveyVersion}; returning all runs for evals ${admEvalNumbers}`);
+        return await context.db.collection('admTargetRuns')
+          .aggregate([{ $match: baseMatch }, { $project: RQ134_ADM_PROJECTION }, { $sort: sort }])
+          .toArray();
+      }
+
+      const pairs = [...admNamesByKey.keys()].map(key => {
+        const [scenario_id, alignment_target_id] = key.split('|');
+        return { "evaluation.scenario_id": scenario_id, "evaluation.alignment_target_id": alignment_target_id };
+      });
+
+      const docs = await context.db.collection('admTargetRuns')
+        .aggregate([
+          { $match: { ...baseMatch, $or: pairs } },
+          { $project: RQ134_ADM_PROJECTION },
+          { $sort: sort }
+        ])
+        .toArray();
+
+      // Same substring rule as findMatchingADM on the client: evaluation.adm_name.includes(page.admName)
+      return docs.filter(doc => {
+        const { adm_name, scenario_id, alignment_target_id } = doc.evaluation ?? {};
+        const names = admNamesByKey.get(`${scenario_id}|${alignment_target_id}`);
+        if (!names || typeof adm_name !== 'string') return false;
+        for (const name of names) {
+          if (adm_name.includes(name)) return true;
+        }
+        return false;
+      });
     },
     getRQ2HistoryByEvalNumber: async (obj, args, context, inflow) => {
       requireUser(context, STAFF_ROLES)
