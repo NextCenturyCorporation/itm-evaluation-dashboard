@@ -79,7 +79,7 @@ class ScoreChart extends React.Component {
             <Query query={get_all_history_by_id} variables={{"historyId": this.props.testid}}>
             {
                 ({ loading, error, data }) => {
-                    if (loading) return <div>No stats yet</div> 
+                    if (loading) return <div>Stats loading, please wait...</div> 
                     if (error) throw error;
                     const chartData = data[GET_HISTORIES_BY_ID]?.filter((x) => x.evalNumber === this.props.evalNumber);
                     let admNameParameter = "ADM Name";
