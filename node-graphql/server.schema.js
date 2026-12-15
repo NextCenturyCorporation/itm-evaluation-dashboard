@@ -6,6 +6,8 @@ const { participantIdFilter, getParticipantByEmail, getNextParticipantId, getPar
 const { getParticipantProgress } = require('./participantProgress');
 const { TOKEN_SECRET } = require('./account-configs');
 const { signParticipantToken, RESUME_LINK_TTL } = require('./participantAuth')
+const { buildParticipantLogEntry } = require('./participantLogEntry')
+const { limitParticipantEnrollment } = require('./rateLimiter')
 
 const typeDefs = gql`
   scalar JSON
@@ -1232,6 +1234,16 @@ const resolvers = {
       return res.value
     },
     addNewParticipantToLog: async (obj, args, context, inflow) => {
+      // Open to anyone (a participant has no account yet), so the payload is validated and
+      // rebuilt server-side and each address gets a small budget of new participants.
+      try {
+        limitParticipantEnrollment(context.req)
+      } catch (error) {
+        context.isRateLimit = true
+        context.retryAfter = error.retryAfter
+        throw new GraphQLError(error.message, { extensions: { code: '429' } })
+      }
+      args.participantData = await buildParticipantLogEntry(context.db, args.participantData)
       try {
         const timestamp = generateServerTimestamp();
         

@@ -69,15 +69,52 @@ const rateLimitStore = {
 // save memory
 setInterval(() => {
     rateLimitStore.cleanup();
-}, RATE_LIMIT_CLEANUP_INTERVAL);
+}, RATE_LIMIT_CLEANUP_INTERVAL).unref();
+
+// The client's address as nginx saw it. nginx overwrites X-Real-IP with $remote_addr, so it
+// cannot be forged. X-Forwarded-For is appended to, not replaced: only its last entry was
+// added by nginx; everything before it is whatever the client sent. Keying on the whole
+// header let a client get a fresh rate limit bucket per request by changing it.
+function clientIp(req) {
+    const realIp = req.headers['x-real-ip'];
+    if (realIp) return String(realIp).trim();
+    const forwarded = req.headers['x-forwarded-for'];
+    if (forwarded) return String(forwarded).split(',').pop().trim();
+    return req.socket?.remoteAddress || req.connection?.remoteAddress || req.ip || '0.0.0.0';
+}
+
+// Separate, stricter budget for creating participantLog entries, which needs no login.
+// A real participant enrolls once; the default leaves room for a lab of participants behind one NAT.
+const ENROLL_WINDOW = 10 * 60 * 1000;
+const ENROLL_LIMIT = Number(process.env.PARTICIPANT_ENROLL_LIMIT) || 30;
+const enrollments = new Map();
+
+setInterval(() => {
+    const cutoff = Date.now() - ENROLL_WINDOW;
+    for (const [ip, times] of enrollments.entries()) {
+        if (times[times.length - 1] < cutoff) enrollments.delete(ip);
+    }
+}, RATE_LIMIT_CLEANUP_INTERVAL).unref();
+
+function limitParticipantEnrollment(req) {
+    if (!req) return;
+    const ip = clientIp(req);
+    const now = Date.now();
+    const times = (enrollments.get(ip) || []).filter(ts => ts > now - ENROLL_WINDOW);
+    if (times.length >= ENROLL_LIMIT) {
+        console.warn(`Participant enrollment limit exceeded for IP ${ip}`);
+        const error = new Error('Too many new participants from this address. Please try again later.');
+        error.isRateLimit = true;
+        error.retryAfter = Math.ceil((times[0] + ENROLL_WINDOW - now) / 1000);
+        throw error;
+    }
+    times.push(now);
+    enrollments.set(ip, times);
+}
 
 function rateLimit(req) {
     try {
-        const ip = req.headers['x-forwarded-for'] ||
-            req.connection.remoteAddress ||
-            req.socket.remoteAddress ||
-            req.ip ||
-            '0.0.0.0';
+        const ip = clientIp(req);
 
 
         const rateLimitInfo = rateLimitStore.recordRequest(ip);
@@ -106,5 +143,7 @@ function rateLimit(req) {
 }
 
 module.exports = {
-    rateLimit
+    rateLimit,
+    clientIp,
+    limitParticipantEnrollment
 };
