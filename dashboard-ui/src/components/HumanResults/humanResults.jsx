@@ -72,7 +72,7 @@ const EVAL_CONFIG = {
     5: { type: 'PH1', scenarios: Object.keys(PH1_SCENARIOS), showTeamToggle: false, showKdma: true },
     6: { type: 'PH1', scenarios: Object.keys(PH1_SCENARIOS), showTeamToggle: false, showKdma: true },
     8: phase2Config, 9: phase2Config, 10: phase2Config, 12: phase2Config, 
-    15: phase2Config, 16: phase2Config, 17: phase2Config,
+    15: phase2Config, 16: phase2Config, 17: phase2Config, 18: phase2Config, 19: phase2Config
 };
 
 const USE_OPEN_WORLD = Object.entries(EVAL_CONFIG)
