@@ -22,6 +22,7 @@ import { Phase2Text } from './phase2Text';
 import { useHistory } from 'react-router-dom';
 import ScenarioProgress from './scenarioProgress';
 import { GET_PARTICIPANT_BY_PID } from '../../services/participantService';
+import { mutateWithRetry, buildFallbackZip, UPLOAD_STALL_MS } from './uploadFallback';
 
 const UPSERT_SCENARIO_RESULT = gql`
     mutation upsertScenarioResult($result: JSON) {
@@ -70,6 +71,9 @@ export function TextBasedScenariosPageWrapper(props) {
 
     // server side time stamps
     const [getServerTimestamp] = useMutation(GET_SERVER_TIMESTAMP);
+    const [uploadScenarioResults] = useMutation(UPLOAD_SCENARIO_RESULTS);
+    const [upsertScenarioResult] = useMutation(UPSERT_SCENARIO_RESULT);
+    const [uploadDemographics] = useMutation(UPLOAD_DEMOGRAPHICS);
 
     // show error message if an participantLogError occurs
     if (participantLogError) {
@@ -90,6 +94,9 @@ export function TextBasedScenariosPageWrapper(props) {
         currentTextEval={currentTextEval}
         participantLogs={{ getParticipantLog: participantLogData?.getParticipantByPid ? [participantLogData.getParticipantByPid] : [] }}
         getServerTimestamp={getServerTimestamp}
+        uploadScenarioResults={uploadScenarioResults}
+        upsertScenarioResult={upsertScenarioResult}
+        uploadDemographics={uploadDemographics}
         showDemographics={showDemographics}
         completedScenarioIds={completedData?.getCompletedTextScenarios || []}
     />;
@@ -100,15 +107,12 @@ class TextBasedScenariosPage extends Component {
         super(props);
         this.state = {
             currentConfig: null,
-            uploadData: false,
             participantID: "",
             startTime: null,
             scenarios: [],
             currentScenarioIndex: 0,
-            sanitizedData: null,
             matchedParticipantLog: null,
             allScenariosCompleted: false,
-            isUploadButtonEnabled: false,
             adeptSessionsCompleted: 0,
             combinedSessionId: '',
             adeptScenarios: [],
@@ -121,8 +125,6 @@ class TextBasedScenariosPage extends Component {
             showDemographics: props.showDemographics,
             demographicsConfig: null,
             demographicsCompleted: false,
-            demographicsUploadData: null,
-            isDemographicsUploadEnabled: false,
             demographicsStartTime: null,
             adeptGroupState: {},
             showConsentForm: false,
@@ -134,18 +136,32 @@ class TextBasedScenariosPage extends Component {
                 'MF-PS': [],
             },
             eval16SubPopResult: null,
-            resumedSubpop: false
+            resumedSubpop: false,
+            // upload fallback: count of docs not yet confirmed by the server, and whether we've given up waiting
+            unsentCount: 0,
+            uploadFailed: false,
+            demographicsSubmitted: false,
+            retryingUpload: false,
+            inFlightCount: 0
         };
+
+        // scenario_id -> scenario doc (raw, sanitized at send time) that hasn't been confirmed uploaded yet
+        this.unsentResults = {};
+        // scenario ids that must be upserted rather than inserted (eval 16 resumed subpop)
+        this.upsertIds = new Set();
+        // guards against double inserts when a retry races the normal path
+        this.uploadedIds = new Set();
+        this.inFlightIds = new Set();
+        this.unsentDemographics = null;
+        this.uploadErrors = [];
+        this.stallTimer = null;
 
         this.surveyData = {};
         this.survey = null;
         // page currently being timed and when it was first shown
         this.activePageName = null;
         this.activePageStart = null;
-        this.uploadButtonRef = React.createRef();
-        this.uploadButtonRefDemographics = React.createRef();
         this.uploadButtonRefPLog = React.createRef();
-        this.upsertButtonRef = React.createRef();
         this.shouldBlockNavigation = true;
     }
 
@@ -253,10 +269,8 @@ class TextBasedScenariosPage extends Component {
             surveyModel.applyTheme(surveyTheme);
             surveyModel.onComplete.add(this.demographicsSurveyComplete);
 
-            this.props.getServerTimestamp().then(startTime => {
-                this.setState({
-                    demographicsStartTime: startTime.data.getServerTimestamp
-                });
+            this.getTimestamp().then(({ value }) => {
+                this.setState({ demographicsStartTime: value });
             });
 
             this.setState({
@@ -267,26 +281,42 @@ class TextBasedScenariosPage extends Component {
     };
 
     demographicsSurveyComplete = async (survey) => {
-        const endStamp = await this.props.getServerTimestamp();
+        const { value: timeComplete, fromClient } = await this.getTimestamp();
 
         let results = {}
         results['Post-Scenario Measures'] = survey.data
         results.evalNumber = evalNameToNumber[this.props.currentTextEval]
         results.evalName = (this.props.currentTextEval).replace(/Phase 2\s*/g, '')
-        results.timeComplete = endStamp.data.getServerTimestamp
+        results.timeComplete = timeComplete
         results.startTime = this.state.demographicsStartTime
         results.pid = this.state.participantID
+        if (fromClient) results.timestampFromClient = true
 
-        const sanitizedData = this.sanitizeKeys(results);
+        // shape matches the demographicsData collection so it can go straight into the fallback zip
+        this.unsentDemographics = { surveyId: this.state.participantID, results: this.sanitizeKeys(results) };
+        this.updateUnsentCount();
+        this.setState({ demographicsSubmitted: true });
+        this.sendDemographics();
+    };
 
-        this.setState({
-            demographicsUploadData: sanitizedData,
-            isDemographicsUploadEnabled: true
-        }, () => {
-            if (this.uploadButtonRefDemographics.current) {
-                this.uploadButtonRefDemographics.current.click();
-            }
-        });
+    sendDemographics = async () => {
+        const doc = this.unsentDemographics;
+        if (!doc || this.demographicsInFlight) return;
+        this.demographicsInFlight = true;
+        this.updateInFlightCount();
+        try {
+            await mutateWithRetry(this.props.uploadDemographics, { variables: doc });
+            this.unsentDemographics = null;
+            this.updateUnsentCount();
+            this.resetStallTimer();
+            this.setState({ demographicsCompleted: true });
+        } catch (e) {
+            this.recordUploadError('demographics', 'upload', e);
+            this.setState({ uploadFailed: true });
+        } finally {
+            this.demographicsInFlight = false;
+            this.updateInFlightCount();
+        }
     };
 
     scenariosFromLog = (participantLog) => {
@@ -312,8 +342,8 @@ class TextBasedScenariosPage extends Component {
             const currentScenario = scenarios[currentScenarioIndex];
             this.loadSurveyConfig([currentScenario], currentScenario.title);
 
-            this.props.getServerTimestamp().then(newStartTime => {
-                this.setState({ startTime: newStartTime.data.getServerTimestamp });
+            this.getTimestamp().then(({ value }) => {
+                this.setState({ startTime: value });
             });
         } else {
             this.handleAllScenariosCompleted();
@@ -375,6 +405,17 @@ class TextBasedScenariosPage extends Component {
         return obj;
     };
 
+    // server timestamp, falling back to the client clock if the dashboard server is unreachable
+    getTimestamp = async () => {
+        try {
+            const res = await this.props.getServerTimestamp();
+            return { value: res.data.getServerTimestamp, fromClient: false };
+        } catch (e) {
+            console.error('Could not get server timestamp, using client time:', e);
+            return { value: new Date().toString(), fromClient: true };
+        }
+    }
+
     uploadResults = async (survey) => {
         this.timerHelper();
         // snapshot here is a bugfix to race condition where surveyData was being wiped AFTER the upload (next scenario was started)
@@ -384,53 +425,61 @@ class TextBasedScenariosPage extends Component {
         this.activePageStart = null;
 
         const currentScenario = this.state.scenarios[this.state.currentScenarioIndex];
-        const endStamp = await this.props.getServerTimestamp();
-        let scenarioData = {
-            scenario_id: currentScenario.scenario_id,
-            author: currentScenario.author,
-            participantID: this.state.participantID,
-            title: currentScenario.title,
-            timeComplete: endStamp.data.getServerTimestamp,
-            startTime: this.state.startTime
-        };
-
-        const currentPages = survey.pages;
-
-        currentPages.forEach(page => {
-            const pageName = page.name;
-            scenarioData[pageName] = {
-                timeSpentOnPage: pageTimes[pageName]?.timeSpentOnPage || 0,
-                pageName: page.name,
-                questions: {}
-            };
-
-            page.questions.forEach(question => {
-                const questionName = question.name;
-                const questionValue = survey.data[questionName];
-                scenarioData[pageName].questions[questionName] = {
-                    response: questionValue,
-                    question_mapping: question.jsonObj['question_mapping'] || {}
-                };
-            });
-        });
-
-        scenarioData.scenarioOrder = this.state.scenarios.map(scenario => scenario.scenario_id)
-        scenarioData.evalNumber = evalNameToNumber[this.props.currentTextEval]
-        scenarioData.evalName = (this.props.currentTextEval).replace(/Phase 2\s*/g, '')
-        // even if this fails, data still recorded
         try {
-            await this.getAlignmentScore(scenarioData)
-        } catch (e) {
-            console.error('Error scoring alignment, uploading responses without it:', e);
-            scenarioData.alignmentScoringError = e.message;
-        }
-        const sanitizedData = this.sanitizeKeys(scenarioData);
+            const { value: timeComplete, fromClient } = await this.getTimestamp();
+            let scenarioData = {
+                scenario_id: currentScenario.scenario_id,
+                author: currentScenario.author,
+                participantID: this.state.participantID,
+                title: currentScenario.title,
+                timeComplete,
+                startTime: this.state.startTime
+            };
+            if (fromClient) scenarioData.timestampFromClient = true;
 
-        this.setState({
-            uploadData: true,
-            sanitizedData,
-            isUploadButtonEnabled: true
-        });
+            const currentPages = survey.pages;
+
+            currentPages.forEach(page => {
+                const pageName = page.name;
+                scenarioData[pageName] = {
+                    timeSpentOnPage: pageTimes[pageName]?.timeSpentOnPage || 0,
+                    pageName: page.name,
+                    questions: {}
+                };
+
+                page.questions.forEach(question => {
+                    const questionName = question.name;
+                    const questionValue = survey.data[questionName];
+                    scenarioData[pageName].questions[questionName] = {
+                        response: questionValue,
+                        question_mapping: question.jsonObj['question_mapping'] || {}
+                    };
+                });
+            });
+
+            scenarioData.scenarioOrder = this.state.scenarios.map(scenario => scenario.scenario_id)
+            scenarioData.evalNumber = evalNameToNumber[this.props.currentTextEval]
+            scenarioData.evalName = (this.props.currentTextEval).replace(/Phase 2\s*/g, '')
+
+            // tracked before scoring so a hung/failed ADEPT call can't lose the responses
+            this.unsentResults[scenarioData.scenario_id] = scenarioData;
+            if (this.state.resumedSubpop && scenarioData.scenario_id === 'April2026-subpopulation') {
+                this.upsertIds.add(scenarioData.scenario_id);
+            }
+            this.updateUnsentCount();
+
+            // even if this fails, data still recorded
+            try {
+                await this.getAlignmentScore(scenarioData)
+            } catch (e) {
+                console.error('Error scoring alignment, uploading responses without it:', e);
+                scenarioData.alignmentScoringError = e.message;
+            }
+        } catch (e) {
+            console.error('Error preparing scenario results for upload:', e);
+            this.recordUploadError(currentScenario?.scenario_id, 'prepare', e);
+            this.setState({ uploadFailed: true });
+        }
 
         this.shouldBlockNavigation = false;
     }
@@ -735,21 +784,142 @@ class TextBasedScenariosPage extends Component {
     }
 
     uploadSingleScenario = async (scenario, overwrite=false) => {
-        const sanitizedData = this.sanitizeKeys(scenario);
+        if (overwrite) this.upsertIds.add(scenario.scenario_id);
+        // not awaited: uploads (and their retries) run in the background like the old hidden-button flow
+        this.sendScenarioDoc(scenario);
+    }
 
-        return new Promise(resolve => {
-            this.setState({
-                uploadData: true,
-                sanitizedData,
-                isUploadButtonEnabled: true,
-            }, () => {
-                const ref = overwrite ? this.upsertButtonRef : this.uploadButtonRef
-                if (ref.current) {
-                    ref.current.click();
+    sendScenarioDoc = async (scenario) => {
+        const id = scenario.scenario_id;
+        const overwrite = this.upsertIds.has(id);
+        // a manual retry may have already sent this doc (unscored) - don't insert a duplicate
+        if (this.inFlightIds.has(id) || (!overwrite && this.uploadedIds.has(id))) return;
+
+        const doc = this.sanitizeKeys(scenario);
+        this.inFlightIds.add(id);
+        this.updateInFlightCount();
+        try {
+            if (overwrite) {
+                await mutateWithRetry(this.props.upsertScenarioResult, { variables: { result: doc } });
+            } else {
+                await mutateWithRetry(this.props.uploadScenarioResults, { variables: { results: doc } });
+            }
+            this.uploadedIds.add(id);
+            delete this.unsentResults[id];
+            this.updateUnsentCount();
+            this.resetStallTimer();
+            // upserts replace a doc that was already counted toward textEntryCount
+            if (!overwrite) {
+                this.setState(prevState => ({
+                    uploadedScenarios: prevState.uploadedScenarios + 1,
+                }), () => {
+                    this.setState({ updatePLog: true }, () => {
+                        if (this.uploadButtonRefPLog.current) {
+                            this.uploadButtonRefPLog.current.click();
+                        }
+                    });
+                });
+            }
+        } catch (e) {
+            this.recordUploadError(id, 'upload', e);
+            this.setState({ uploadFailed: true });
+        } finally {
+            this.inFlightIds.delete(id);
+            this.updateInFlightCount();
+        }
+    }
+
+    updateUnsentCount = () => {
+        this.setState({ unsentCount: Object.keys(this.unsentResults).length + (this.unsentDemographics ? 1 : 0) });
+    }
+
+    updateInFlightCount = () => {
+        this.setState({ inFlightCount: this.inFlightIds.size + (this.demographicsInFlight ? 1 : 0) });
+    }
+
+    // participant has submitted everything (scenarios + demographics if shown) and is waiting on uploads
+    isInUploadPhase = () => {
+        return this.state.allScenariosCompleted
+            && (!this.state.showDemographics || this.state.demographicsSubmitted);
+    }
+
+    allUploadsDone = () => {
+        return this.state.allScenariosCompleted
+            && this.state.uploadedScenarios === this.state.scenarios.length
+            && (!this.state.showDemographics || this.state.demographicsCompleted);
+    }
+
+    // only offer the zip once nothing is mid-send, so the zip doesn't duplicate a doc that's about to land
+    showUploadFailure = () => {
+        return this.state.uploadFailed && this.state.inFlightCount === 0 && this.isAwaitingUploads();
+    }
+
+    recordUploadError = (id, stage, e) => {
+        console.error(`Upload fallback: ${stage} failed for ${id}:`, e);
+        this.uploadErrors.push({ id, stage, message: e?.message || String(e), time: new Date().toISOString() });
+    }
+
+    // the spinner only shows after scenarios (and demographics, if any) are submitted
+    isAwaitingUploads = () => {
+        return this.state.allScenariosCompleted
+            && (!this.state.showDemographics || this.state.demographicsSubmitted)
+            && this.state.unsentCount > 0;
+    }
+
+    // fires if uploads make no progress for UPLOAD_STALL_MS (e.g. an ADEPT call hanging), restarted on every success
+    resetStallTimer = () => {
+        clearTimeout(this.stallTimer);
+        this.stallTimer = null;
+        if (this.isAwaitingUploads() && !this.state.uploadFailed) {
+            this.stallTimer = setTimeout(() => {
+                this.stallTimer = null;
+                if (this.isAwaitingUploads()) {
+                    this.recordUploadError('all', 'stalled', new Error(`No upload progress for ${UPLOAD_STALL_MS / 1000}s`));
+                    this.setState({ uploadFailed: true });
                 }
-                resolve();
+            }, UPLOAD_STALL_MS);
+        }
+    }
+
+    componentDidUpdate() {
+        if (!this.stallTimer && !this.state.uploadFailed && this.isAwaitingUploads()) {
+            this.resetStallTimer();
+        }
+    }
+
+    componentWillUnmount() {
+        clearTimeout(this.stallTimer);
+    }
+
+    retryUploads = async () => {
+        this.uploadErrors.push({ id: 'all', stage: 'manual retry', message: 'Moderator pressed Retry', time: new Date().toISOString() });
+        this.setState({ uploadFailed: false, retryingUpload: true });
+        // send whatever we have, scored or not - Repair Alignment can fill in scores later
+        await Promise.all([
+            ...Object.values(this.unsentResults).map(scenario => this.sendScenarioDoc(scenario)),
+            this.sendDemographics(),
+        ]);
+        this.setState({ retryingUpload: false });
+    }
+
+    downloadUnsentZip = async () => {
+        const scenarioDocs = Object.values(this.unsentResults).map(s => this.sanitizeKeys(s));
+        const newInserts = scenarioDocs.filter(d => !this.upsertIds.has(d.scenario_id)).length;
+        try {
+            await buildFallbackZip({
+                pid: this.state.participantID,
+                evalNumber: evalNameToNumber[this.props.currentTextEval],
+                evalName: this.props.currentTextEval,
+                scenarioDocs,
+                upsertIds: [...this.upsertIds],
+                demographicsDoc: this.unsentDemographics,
+                errors: this.uploadErrors,
+                expectedTextEntryCount: this.state.startCount + this.state.uploadedScenarios + newInserts,
             });
-        });
+        } catch (e) {
+            console.error('Could not build fallback zip:', e);
+            alert('Could not create the download. Please do not close this window and contact the study team.');
+        }
     }
 
     beginRunningSession = async (scenario) => {
@@ -774,19 +944,7 @@ class TextBasedScenariosPage extends Component {
             scenario.combinedSessionId = this.state.combinedSessionId
             scenario.mostLeastAligned = combinedMostLeastAligned
             scenario.kdmas = await this.attachKdmaValue(this.state.combinedSessionId, url)
-            const sanitizedData = this.sanitizeKeys(scenario)
-            await new Promise(resolve => {
-                this.setState({
-                    uploadData: true,
-                    sanitizedData,
-                    isUploadButtonEnabled: true,
-                }, () => {
-                    if (this.uploadButtonRef.current) {
-                        this.uploadButtonRef.current.click();
-                    }
-                    resolve();
-                });
-            });
+            this.sendScenarioDoc(scenario);
         }
     }
 
@@ -932,78 +1090,6 @@ class TextBasedScenariosPage extends Component {
                                 <Survey model={this.survey} />
                             </>
                         )}
-                        {!this.state.skipText && this.state.demographicsUploadData && (
-                            <Mutation
-                                mutation={UPLOAD_DEMOGRAPHICS}
-                                onCompleted={() => {
-                                    this.setState({
-                                        demographicsCompleted: true,
-                                        demographicsUploadData: null
-                                    });
-                                }}
-                            >
-                                {(uploadSurveyResults, { data }) => (
-                                    <div style={{ display: 'none' }}>
-                                        <button ref={this.uploadButtonRefDemographics} disabled={!this.state.isDemographicsUploadEnabled} onClick={(e) => {
-                                            e.preventDefault();
-                                            if (this.state.isDemographicsUploadEnabled) {
-                                                uploadSurveyResults({
-                                                    variables: {
-                                                        surveyId: this.state.participantID,
-                                                        results: this.state.demographicsUploadData
-                                                    }
-                                                });
-                                            }
-                                        }}></button>
-                                    </div>
-                                )}
-                            </Mutation>
-                        )}
-                        {!this.state.skipText && this.state.uploadData && (
-                            <Mutation
-                                mutation={UPLOAD_SCENARIO_RESULTS}
-                                onCompleted={() => {
-                                    this.setState(prevState => ({
-                                        uploadedScenarios: prevState.uploadedScenarios + 1,
-                                    }), () => {
-                                        this.setState({ updatePLog: true }, () => {
-                                            if (this.uploadButtonRefPLog.current) {
-                                                this.uploadButtonRefPLog.current.click();
-                                            }
-                                        });
-                                    });
-                                }}
-                            >
-                                {(uploadSurveyResults, { data }) => (
-                                    <div style={{ display: 'none' }}>
-                                        <button ref={this.uploadButtonRef} disabled={!this.state.isUploadButtonEnabled} onClick={(e) => {
-                                            e.preventDefault();
-                                            if (this.state.isUploadButtonEnabled) {
-                                                uploadSurveyResults({
-                                                    variables: { results: this.state.sanitizedData }
-                                                })
-                                            }
-                                        }}></button>
-                                    </div>
-                                )}
-                            </Mutation>
-                        )}
-                        {!this.state.skipText && this.state.uploadData && (
-                            <Mutation mutation={UPSERT_SCENARIO_RESULT}>
-                                {(upsertScenarioResult) => (
-                                    <div style={{ display: 'none' }}>
-                                        <button ref={this.upsertButtonRef} disabled={!this.state.isUploadButtonEnabled} onClick={(e) => {
-                                            e.preventDefault();
-                                            if (this.state.isUploadButtonEnabled) {
-                                                upsertScenarioResult({
-                                                    variables: { result: this.state.sanitizedData }
-                                                });
-                                            }
-                                        }}></button>
-                                    </div>
-                                )}
-                            </Mutation>
-                        )}
                         {!this.state.skipText && this.state.updatePLog && (
                             <Mutation mutation={UPDATE_PARTICIPANT_LOG}>
                                 {(updateParticipantLog) => (
@@ -1012,6 +1098,9 @@ class TextBasedScenariosPage extends Component {
                                             e.preventDefault();
                                             updateParticipantLog({
                                                 variables: { pid: this.state.participantID, updates: { claimed: true, textEntryCount: this.state.startCount + this.state.uploadedScenarios } }
+                                            }).catch(err => {
+                                                // non-fatal: the fallback zip manifest carries the expected textEntryCount
+                                                this.recordUploadError('participantLog', 'update', err);
                                             });
                                             this.setState({ updatePLog: false });
                                         }}></button>
@@ -1019,7 +1108,15 @@ class TextBasedScenariosPage extends Component {
                                 )}
                             </Mutation>
                         )}
-                        {!this.state.skipText && this.state.allScenariosCompleted && (this.state.uploadedScenarios < this.state.scenarios.length) && (!this.state.showDemographics || this.state.demographicsCompleted) && (
+                        {!this.state.skipText && this.showUploadFailure() && (
+                            <UploadFailedScreen
+                                onlineOnly={this.state.onlineOnly}
+                                retrying={this.state.retryingUpload}
+                                onDownload={this.downloadUnsentZip}
+                                onRetry={this.retryUploads}
+                            />
+                        )}
+                        {!this.state.skipText && !this.showUploadFailure() && this.isInUploadPhase() && !this.allUploadsDone() && (
                             <LoadingSpinner
                                 message={this.state.onlineOnly
                                     ? "Please do not close your browser or press any keys. The second part of the experiment will load momentarily"
@@ -1030,7 +1127,7 @@ class TextBasedScenariosPage extends Component {
                         {!this.state.skipText && this.state.allScenariosCompleted && this.state.showDemographics && !this.state.demographicsCompleted && this.state.showDemographicsSurvey && (
                             <Survey model={this.state.demographicsConfig} />
                         )}
-                        {(this.state.skipText || (this.state.allScenariosCompleted && this.state.uploadedScenarios === this.state.scenarios.length && (!this.state.showDemographics || this.state.demographicsCompleted))) && (
+                        {(this.state.skipText || this.allUploadsDone()) && (
                             <ScenarioCompletionScreen
                                 toDelegation={this.state.onlineOnly}
                                 participantID={this.state.participantID}
@@ -1100,6 +1197,42 @@ const ScenarioCompletionScreen = ({ moderatorExists, toDelegation, participantID
                         </Row>
                     </Container>}
         </>
+    );
+};
+
+const UploadFailedScreen = ({ onlineOnly, retrying, onDownload, onRetry }) => {
+    const customColor = "#b15e2f";
+    return (
+        <div style={{
+            position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+            backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex',
+            justifyContent: 'center', alignItems: 'center', zIndex: 9999
+        }}>
+            <Card className="border-0 shadow" style={{ maxWidth: 600 }}>
+                <Card.Body className="text-center p-5">
+                    <h3 className="mb-4">There was a problem uploading your responses</h3>
+                    {onlineOnly ? (
+                        <p className="mb-0">We're sorry, your responses could not be saved because of a connection problem. Please contact the study team.</p>
+                    ) : (
+                        <>
+                            <p className="mb-4">Please notify the moderator and do not close this window.</p>
+                            <div className="d-flex justify-content-center" style={{ gap: '1rem' }}>
+                                <Button
+                                    variant="primary"
+                                    onClick={onDownload}
+                                    style={{ backgroundColor: customColor, borderColor: customColor }}
+                                >
+                                    Download responses (.zip)
+                                </Button>
+                                <Button variant="secondary" onClick={onRetry} disabled={retrying}>
+                                    {retrying ? 'Retrying...' : 'Retry upload'}
+                                </Button>
+                            </div>
+                        </>
+                    )}
+                </Card.Body>
+            </Card>
+        </div>
     );
 };
 
