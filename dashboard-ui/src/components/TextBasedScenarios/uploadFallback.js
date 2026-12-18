@@ -11,13 +11,35 @@ export const UPLOAD_STALL_MS = 2 * 60 * 1000;
 // waits between attempts, so total attempts = RETRY_DELAYS_MS.length + 1
 const RETRY_DELAYS_MS = [2000, 5000, 10000];
 
+// per-attempt limit on dashboard-server calls so a hung server (vs. an unreachable one) still fails over.
+// these only apply to our graphql server, not ADEPT
+export const UPLOAD_ATTEMPT_TIMEOUT_MS = 30 * 1000;
+export const TIMESTAMP_TIMEOUT_MS = 10 * 1000;
+
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-export const mutateWithRetry = async (mutate, options, delays = RETRY_DELAYS_MS) => {
+// Apollo's HttpLink swallows AbortError, so an aborted mutate() promise never settles.
+// We abort the fetch (so a late server response can't land after we've moved on) and reject on our own.
+export const mutateWithTimeout = (mutate, options = {}, ms = UPLOAD_ATTEMPT_TIMEOUT_MS) => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timer;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+            if (controller) controller.abort();
+            reject(new Error(`Request timed out after ${ms / 1000}s`));
+        }, ms);
+    });
+    const opts = controller
+        ? { ...options, context: { ...options.context, fetchOptions: { ...options.context?.fetchOptions, signal: controller.signal } } }
+        : options;
+    return Promise.race([mutate(opts), timeout]).finally(() => clearTimeout(timer));
+};
+
+export const mutateWithRetry = async (mutate, options, delays = RETRY_DELAYS_MS, timeoutMs = UPLOAD_ATTEMPT_TIMEOUT_MS) => {
     let lastError;
     for (let attempt = 0; attempt <= delays.length; attempt++) {
         try {
-            return await mutate(options);
+            return await mutateWithTimeout(mutate, options, timeoutMs);
         } catch (e) {
             lastError = e;
             console.error(`Upload attempt ${attempt + 1} failed:`, e);

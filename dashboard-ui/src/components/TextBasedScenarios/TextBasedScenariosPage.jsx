@@ -22,7 +22,7 @@ import { Phase2Text } from './phase2Text';
 import { useHistory } from 'react-router-dom';
 import ScenarioProgress from './scenarioProgress';
 import { GET_PARTICIPANT_BY_PID } from '../../services/participantService';
-import { mutateWithRetry, buildFallbackZip, UPLOAD_STALL_MS } from './uploadFallback';
+import { mutateWithRetry, mutateWithTimeout, buildFallbackZip, UPLOAD_STALL_MS, TIMESTAMP_TIMEOUT_MS } from './uploadFallback';
 
 const UPSERT_SCENARIO_RESULT = gql`
     mutation upsertScenarioResult($result: JSON) {
@@ -408,7 +408,7 @@ class TextBasedScenariosPage extends Component {
     // server timestamp, falling back to the client clock if the dashboard server is unreachable
     getTimestamp = async () => {
         try {
-            const res = await this.props.getServerTimestamp();
+            const res = await mutateWithTimeout(this.props.getServerTimestamp, {}, TIMESTAMP_TIMEOUT_MS);
             return { value: res.data.getServerTimestamp, fromClient: false };
         } catch (e) {
             console.error('Could not get server timestamp, using client time:', e);
