@@ -155,6 +155,7 @@ class TextBasedScenariosPage extends Component {
         this.unsentDemographics = null;
         this.uploadErrors = [];
         this.stallTimer = null;
+        this.loggedUnsent = false;
 
         this.surveyData = {};
         this.survey = null;
@@ -884,6 +885,15 @@ class TextBasedScenariosPage extends Component {
     componentDidUpdate() {
         if (!this.stallTimer && !this.state.uploadFailed && this.isAwaitingUploads()) {
             this.resetStallTimer();
+        }
+
+        // online participants aren't offered the zip, so leave their responses in the console
+        if (this.state.onlineOnly && !this.loggedUnsent && this.showUploadFailure()) {
+            this.loggedUnsent = true;
+            console.error('Unsent responses:', JSON.stringify({
+                userScenarioResults: Object.values(this.unsentResults).map(s => this.sanitizeKeys(s)),
+                demographicsData: this.unsentDemographics,
+            }));
         }
     }
 
