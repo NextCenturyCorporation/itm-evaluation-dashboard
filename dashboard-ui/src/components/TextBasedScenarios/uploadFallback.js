@@ -49,6 +49,25 @@ export const mutateWithRetry = async (mutate, options, delays = RETRY_DELAYS_MS,
     throw lastError;
 };
 
+// No quotes in the commands: they'd show up escaped in manifest.json and break when copied.
+// mongoimport prompts for the password. Merging on the upsert fields matches what the server does,
+// so docs that already made it to the database are updated instead of duplicated.
+const importCommand = (collection, upsertFields) =>
+    `mongoimport --host localhost --port 27030 --username MONGO_USERNAME --authenticationDatabase dashboard --db dashboard --collection ${collection} --file ${collection}.json --jsonArray --mode merge --upsertFields ${upsertFields}`;
+
+const buildInstructions = (hasDemographics, replaceIds) => {
+    const steps = [
+        'Upload the scenarios with ONE of these options:',
+        `Option A - command line, from the unzipped folder (replace MONGO_USERNAME, and the host/port if needed): ${importCommand('userScenarioResults', 'participantID,scenario_id,evalNumber')}`,
+        `Option B - MongoDB Compass: open dashboard > userScenarioResults, click Add Data > Import JSON or CSV file, and select userScenarioResults.json.${replaceIds.length > 0 ? ` First delete this participant's existing documents for: ${replaceIds.join(', ')}.` : ''}`,
+    ];
+    if (hasDemographics) {
+        steps.push(`This zip also includes demographics data. Import demographicsData.json into the demographicsData collection the same way, in Compass or with: ${importCommand('demographicsData', 'surveyId')}`);
+    }
+    steps.push('REMINDER: after uploading, run Repair Alignment for this participant on the participant progress page to add ADEPT scores.');
+    return steps;
+};
+
 export const buildFallbackZip = async ({
     pid,
     evalNumber,
@@ -69,6 +88,8 @@ export const buildFallbackZip = async ({
         zip.file('demographicsData.json', JSON.stringify([demographicsDoc], null, 2));
     }
 
+    const replaceExistingScenarioIds = scenarioDocs.map(d => d.scenario_id).filter(id => upsertIds.includes(id));
+
     const manifest = {
         participantID: pid,
         evalNumber,
@@ -76,17 +97,11 @@ export const buildFallbackZip = async ({
         createdAt: new Date().toISOString(),
         scenarioIds: scenarioDocs.map(d => d.scenario_id),
         // these already exist in userScenarioResults (resumed run) and should replace the existing doc rather than be inserted
-        replaceExistingScenarioIds: scenarioDocs.map(d => d.scenario_id).filter(id => upsertIds.includes(id)),
+        replaceExistingScenarioIds,
         includesDemographics: !!demographicsDoc,
         expectedTextEntryCount,
         errors,
-        instructions: [
-            'Before importing, check that none of scenarioIds already exist in userScenarioResults for this participant (an upload or a scoring call may have finished after this zip was made). Skip any that do.',
-            'Import userScenarioResults.json into the userScenarioResults collection (Compass "Import JSON", or mongoimport --jsonArray). Replace, rather than insert, any doc listed in replaceExistingScenarioIds.',
-            'If present, import demographicsData.json into demographicsData (upsert on surveyId).',
-            'Set textEntryCount on this participant\'s participantLog entry to expectedTextEntryCount.',
-            'Run Repair Alignment for this participant on the participant progress page to add ADEPT scores.',
-        ],
+        instructions: buildInstructions(!!demographicsDoc, replaceExistingScenarioIds),
     };
     zip.file('manifest.json', JSON.stringify(manifest, null, 2));
 
