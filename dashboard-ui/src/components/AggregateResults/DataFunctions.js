@@ -1664,7 +1664,7 @@ function populateDataSetP2(data) {
         for (const scenario of scenarios) {
             if (is15orMore) {
                 // eval 16 subpop
-                if (scenario?.scenario_id.includes('subpopulation')) {
+                if (scenario?.scenario_id?.includes('subpopulation')) {
                     row['Subpopulation'] = scenario.subPopResult;
                 }
 
