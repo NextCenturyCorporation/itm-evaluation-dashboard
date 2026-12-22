@@ -156,6 +156,7 @@ class TextBasedScenariosPage extends Component {
         this.uploadErrors = [];
         this.stallTimer = null;
         this.loggedUnsent = false;
+        this.scoringQueue = Promise.resolve();
 
         this.surveyData = {};
         this.survey = null;
@@ -471,7 +472,7 @@ class TextBasedScenariosPage extends Component {
 
             // even if this fails, data still recorded
             try {
-                await this.getAlignmentScore(scenarioData)
+                await this.queueScoring(scenarioData);
             } catch (e) {
                 console.error('Error scoring alignment, uploading responses without it:', e);
                 scenarioData.alignmentScoringError = e.message;
@@ -483,6 +484,19 @@ class TextBasedScenariosPage extends Component {
         }
 
         this.shouldBlockNavigation = false;
+    }
+
+    // resolves once the new state is readable, so the next scenario in the queue doesn't see stale groups
+    setStateAsync = (update) => new Promise(resolve => this.setState(update, resolve));
+
+    // Scoring reads the shared session/group state, makes several ADEPT calls, then writes that state back.
+    // Overlapping runs overwrite each other (split sessions, groups that never fill and so never upload),
+    // so each scenario waits for the previous one to finish. Participants aren't blocked by this.
+    queueScoring = (scenario) => {
+        const run = this.scoringQueue.then(() => this.getAlignmentScore(scenario));
+        // a failed scenario shouldn't stop the ones behind it, the caller still sees the error through run
+        this.scoringQueue = run.catch(() => { });
+        return run;
     }
 
     getAlignmentScore = async (scenario) => {
@@ -593,14 +607,14 @@ class TextBasedScenariosPage extends Component {
         // Sept/UK: 3, otherwise: 4
         const expectedScenarios = [10, 12].includes(evalNum) ? 3 : 4;
 
-        this.setState({
+        await this.setStateAsync({
             adeptSessionsCompleted: completedCount,
             adeptScenarios: updatedAdeptScenarios
-        }, async () => {
-            if (completedCount === expectedScenarios) {
-                await this.uploadAdeptScenarios(updatedAdeptScenarios);
-            }
         });
+
+        if (completedCount === expectedScenarios) {
+            await this.uploadAdeptScenarios(updatedAdeptScenarios);
+        }
     }
 
     processIsolatedAdeptScenario = async (scenario) => {
@@ -700,7 +714,7 @@ class TextBasedScenariosPage extends Component {
         // subpop - create combined session, get subpop result, upload immediately
         if (scenarioId === 'April2026-subpopulation') {
             const combinedSessionId = await createAdeptSession(url);
-            this.setState({ eval16CombinedSessionId: combinedSessionId });
+            await this.setStateAsync({ eval16CombinedSessionId: combinedSessionId });
             let subPopResult = null;
             try {
                 await this.submitResponses(scenario, scenarioId, url, combinedSessionId);
@@ -709,7 +723,7 @@ class TextBasedScenariosPage extends Component {
                 console.error('Error processing eval 16 subpopulation:', e);
                 scenario.subPopError = e.message;
             }
-            this.setState({ eval16SubPopResult: subPopResult });
+            await this.setStateAsync({ eval16SubPopResult: subPopResult });
             scenario.combinedSessionId = combinedSessionId;
             scenario.subPopResult = subPopResult;
             await this.uploadSingleScenario(scenario, this.state.resumedSubpop);
@@ -721,7 +735,7 @@ class TextBasedScenariosPage extends Component {
         await this.submitResponses(scenario, scenarioId, url, combinedSessionId);
 
         const updatedScenarios = [...this.state.eval16Scenarios, scenario];
-        this.setState({ eval16Scenarios: updatedScenarios });
+        await this.setStateAsync({ eval16Scenarios: updatedScenarios });
 
         // Add to pair groups, PS belongs to both
         const groupKeys = [];
@@ -730,7 +744,7 @@ class TextBasedScenariosPage extends Component {
 
         for (const groupKey of groupKeys) {
             const updatedGroup = [...this.state.eval16Groups[groupKey], scenario];
-            this.setState(prevState => ({
+            await this.setStateAsync(prevState => ({
                 eval16Groups: { ...prevState.eval16Groups, [groupKey]: updatedGroup }
             }));
 
